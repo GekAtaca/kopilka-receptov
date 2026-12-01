@@ -68,8 +68,29 @@ async function savePortions(recipeId, portions){
   await Storage.addMark('portions', recipeId, portions);
 }
 
-function buildRecipeCard(recipe, marks, ingMarks){
+function buildRecipeCard(recipe, marks, ingMarks, activeDeviceIndex){
   const label = MEAL_LABEL[recipe.meal] || '';
+
+  const devices = recipe.devicesData || [];
+  const devIdx = activeDeviceIndex || 0;
+  let activeData;
+  if (devices.length > 0) {
+    const safeIdx = Math.min(Math.max(0, devIdx), devices.length - 1);
+    activeData = devices[safeIdx];
+  } else {
+    activeData = {
+      device: recipe.device,
+      ingredients: recipe.ingredients,
+      steps: recipe.steps,
+      time: recipe.time,
+      timeSplit: recipe.timeSplit,
+      timeStages: recipe.timeStages
+    };
+  }
+  
+  const displayIngredients = activeData.ingredients || [];
+  const displaySteps = activeData.steps || [];
+  const displayDeviceName = activeData.device || '';
 
   const allTags   = recipe.tags || [];
   const shownTags = allTags.slice(0, 5);
@@ -97,7 +118,7 @@ function buildRecipeCard(recipe, marks, ingMarks){
     </div>
   `;
 
-  const ingHtml = (recipe.ingredients || []).map(ing => {
+  const ingHtml = displayIngredients.map(ing => {
     const amountStr = formatAmount(ing.amount) + ' ' + escapeHtml(ing.unit);
     const marked = ingMarks.has(ing.name) ? ' marked' : '';
     return `<li>
@@ -107,18 +128,29 @@ function buildRecipeCard(recipe, marks, ingMarks){
     </li>`;
   }).join('');
 
-  const steps = recipe.steps || [];
+  const steps = displaySteps;
   const stepsHtml = steps.length
     ? `<div class="b-h">Приготовление:</div>
        <ol class="b-steps">${steps.map(s => `<li>${escapeHtml(s)}</li>`).join('')}</ol>`
     : '';
 
-  const deviceHtml = recipe.device
-    ? `<div class="b-device">
-         <span class="b-device-label">Устройство:</span>
-         <span class="b-device-val">${escapeHtml(recipe.device)}</span>
-       </div>`
-    : '';
+  const deviceHtml = displayDeviceName ? `
+    <div class="b-device-selector">
+      <div class="b-device" data-action="toggle-device-big">
+        <span class="b-device-val">${escapeHtml(displayDeviceName)}</span>
+        ${devices.length > 1 ? '<span class="b-device-chev">▼</span>' : ''}
+      </div>
+      ${devices.length > 1 ? `
+        <div class="b-device-dropdown" id="bDeviceDropdown">
+          ${devices.map((d, i) => `
+            <div class="b-device-option ${i === devIdx ? 'active' : ''}" data-action="select-device-big" data-idx="${i}">
+              ${escapeHtml(d.device || 'Без названия')}
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
+    </div>
+  ` : '';
 
   const noteHtml = recipe.note
     ? `<div class="b-note">
@@ -230,12 +262,17 @@ async function openRecipeCard(id){
   const savedPortions = await loadPortions(id);
   currentPortions = savedPortions || 4;
 
-  const [favorite, cooked, want, ingMarks] = await Promise.all([
+  const [favorite, cooked, want, ingMarks, deviceMarks] = await Promise.all([
     Storage.isMarked('favorite', id),
     Storage.isMarked('cooked',   id),
     Storage.isMarked('want',     id),
-    loadIngredientMarks(id)
+    loadIngredientMarks(id),
+    Storage.getMarks('device')
   ]);
+
+  let activeDeviceIndex = 0;
+  const devMark = deviceMarks.find(m => m.recipeId === id);
+  if (devMark) activeDeviceIndex = parseInt(devMark.extra, 10) || 0;
 
   // Принудительно ставим класс dm-scope и копируем текущий стиль с body
   modalRecipeBox.className = 'modal-recipe-box dm-scope';
@@ -246,7 +283,7 @@ async function openRecipeCard(id){
     else modalRecipeBox.removeAttribute(attr);
   });
 
-  modalRecipeBox.innerHTML = buildRecipeCard(recipe, { favorite, cooked, want }, ingMarks);
+  modalRecipeBox.innerHTML = buildRecipeCard(recipe, { favorite, cooked, want }, ingMarks, activeDeviceIndex);
   modalRecipe.style.display = 'flex';
   document.body.style.overflow = 'hidden';
   updatePortions();
@@ -310,6 +347,30 @@ modalRecipeBox.addEventListener('click', async (e) => {
   const action = btn.dataset.action;
 
   if (action === 'close'){ closeRecipeCard(); return; }
+  if (action === 'toggle-device-big') {
+    const dd = document.getElementById('bDeviceDropdown');
+    if (dd) {
+      closeMoreDropdown();
+      closePlanDropdown();
+      dd.classList.toggle('open');
+    }
+    return;
+  }
+
+  if (action === 'select-device-big') {
+    const idx = parseInt(btn.dataset.idx, 10);
+    if (!isNaN(idx) && currentRecipeId) {
+      await Storage.removeMark('device', currentRecipeId);
+      await Storage.addMark('device', currentRecipeId, idx);
+      
+      const dd = document.getElementById('bDeviceDropdown');
+      if (dd) dd.classList.remove('open');
+      
+      await refreshCurrentRecipeCard();
+      if (typeof renderAllRecipes === 'function') renderAllRecipes();
+    }
+    return;
+  }
   if (action === 'open-plan'){ togglePlanDropdown(); return; }
   if (action === 'more'){ toggleMoreDropdown(); return; }
   if (action === 'buy'){ openSoon('🛒 Купить', 'Кладовая появится позже.'); return; }
@@ -529,22 +590,38 @@ document.addEventListener('keydown', (e) => {
   if (modalRecipe.style.display === 'flex'){ closeRecipeCard(); return; }
 });
 
-// ═══ 1. Закрытие меню "В план" и блокировка клика (фаза перехвата) ═══
-// Срабатывает ДО того, как клик дойдет до фотографии или названия
+// ═══ 1. Закрытие меню и блокировка клика (фаза перехвата) ═══
+// Срабатывает ДО того, как клик дойдет до фотографии, названия или кнопок
 document.addEventListener('click', (e) => {
-  const openMenus = document.querySelectorAll('.card-plan-dropdown.open');
-  if (openMenus.length === 0) return;
+  const openPlan = document.querySelectorAll('.card-plan-dropdown.open');
+  const openSmallDev = document.querySelectorAll('.card-device-dropdown.open');
+  const openBigDev = document.getElementById('bDeviceDropdown');
 
-  // Если кликнули по самой кнопке 📅 или внутри меню — не мешаем им работать
-  if (e.target.closest('[data-action="open-plan-small"]') || e.target.closest('.card-plan-dropdown')) {
+  const hasOpenPlan = openPlan.length > 0;
+  const hasOpenSmallDev = openSmallDev.length > 0;
+  const hasOpenBigDev = openBigDev && openBigDev.classList.contains('open');
+
+  // Если ничего не открыто — ничего не делаем
+  if (!hasOpenPlan && !hasOpenSmallDev && !hasOpenBigDev) return;
+
+  // Проверяем, кликнули ли мы по кнопкам, которые открывают эти меню, или внутрь самих меню
+  const clickedPlanBtnOrMenu = e.target.closest('[data-action="open-plan-small"]') || e.target.closest('.card-plan-dropdown');
+  const clickedSmallDevBtnOrMenu = e.target.closest('[data-action="toggle-device-small"]') || e.target.closest('.card-device-dropdown');
+  const clickedBigDevBtnOrMenu = e.target.closest('[data-action="toggle-device-big"]') || e.target.closest('#bDeviceDropdown');
+
+  // Если клик был по открытому меню или его кнопке — не мешаем им работать
+  if (clickedPlanBtnOrMenu || clickedSmallDevBtnOrMenu || clickedBigDevBtnOrMenu) {
     return;
   }
 
-  // Если кликнули в любое другое место (фон, фото, текст) — закрываем меню
-  openMenus.forEach(m => m.classList.remove('open'));
-  
-  // И УБИВАЕМ этот клик, чтобы карточка не открылась
-  e.stopPropagation(); 
+  // Если кликнули в любое другое место — закрываем всё, что открыто
+  openPlan.forEach(m => m.classList.remove('open'));
+  openSmallDev.forEach(m => m.classList.remove('open'));
+  if (hasOpenBigDev) openBigDev.classList.remove('open');
+
+  // И УБИВАЕМ этот клик, чтобы кнопки под ним не нажались (порции, "Изменить" и т.д.)
+  e.stopPropagation();
+  e.preventDefault();
 }, true); // true означает фазу перехвата (срабатывает раньше всех)
 
 // ═══ 2. Обработчик открытия большой карточки ═══
@@ -780,6 +857,38 @@ document.addEventListener('click', async (e) => {
   if (!card) return;
   const id = card.dataset.recipeId;
   const action = btn.dataset.action;
+
+  if (action === 'toggle-device-small') {
+    const wrap = btn.closest('.cook-unit-wrap');
+    const dd = wrap.querySelector('.card-device-dropdown');
+    if (dd) {
+      document.querySelectorAll('.card-device-dropdown.open').forEach(d => {
+        if (d !== dd) d.classList.remove('open');
+      });
+      dd.classList.toggle('open');
+    }
+    return;
+  }
+
+  if (action === 'select-device-small') {
+    const idx = parseInt(btn.dataset.idx, 10);
+    if (!isNaN(idx)) {
+      await Storage.removeMark('device', id);
+      await Storage.addMark('device', id, idx);
+      
+      const dd = btn.closest('.card-device-dropdown');
+      if (dd) dd.classList.remove('open');
+      
+      await renderAllRecipes();
+      
+      if (typeof refreshCurrentRecipeCard === 'function' && 
+          document.getElementById('modalRecipe').style.display === 'flex' && 
+          currentRecipeId === id) {
+        refreshCurrentRecipeCard();
+      }
+    }
+    return;
+  }
 
   if (action === 'toggle-show-all') {
     card.classList.toggle('show-all');

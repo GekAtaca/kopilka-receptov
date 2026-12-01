@@ -35,12 +35,34 @@ function formatAmount(n) {
 }
 
 // ─── Карточка рецепта (маленькая) ───
-function renderRecipeCard(recipe, ingMarks, isFav, isCooked, isWant, savedPortions) {
+function renderRecipeCard(recipe, ingMarks, isFav, isCooked, isWant, savedPortions, activeDeviceIndex) {
   const label = MEAL_LABEL[recipe.meal] || '';
   const isExpanded = window.expandedRecipes.has(String(recipe.id)); // Проверяем раскрыта ли карточка
   
   const baseP = recipe.portions || 2;
   const currP = savedPortions || 4;
+
+  // ─── ПОЛУЧАЕМ ДАННЫЕ АКТИВНОГО УСТРОЙСТВА ───
+  const devices = recipe.devicesData || [];
+  const devIdx = activeDeviceIndex || 0;
+  let activeData;
+  if (devices.length > 0) {
+    const safeIdx = Math.min(Math.max(0, devIdx), devices.length - 1);
+    activeData = devices[safeIdx];
+  } else {
+    activeData = {
+      device: recipe.device,
+      ingredients: recipe.ingredients,
+      steps: recipe.steps,
+      time: recipe.time,
+      timeSplit: recipe.timeSplit,
+      timeStages: recipe.timeStages
+    };
+  }
+  const displayIngredients = activeData.ingredients || [];
+  const displaySteps = activeData.steps || [];
+  const displayTime = activeData.time || 0;
+  const displayDeviceName = activeData.device || '';
 
   const tagsHtml = (recipe.tags || [])
     .map(t => `<span>${escapeHtml(t)}</span>`)
@@ -53,13 +75,13 @@ function renderRecipeCard(recipe, ingMarks, isFav, isCooked, isWant, savedPortio
       <span>Б ${k.protein}</span><span>·</span>
       <span>Ж ${k.fat}</span><span>·</span>
       <span>У ${k.carbs}</span><span>·</span>
-      <span class="time-display time-auto">⏱ ${recipe.time} мин</span>
+      <span class="time-display time-auto">⏱ ${displayTime} мин</span>
     </div>
   `;
 
   const coef = currP / baseP;
 
-  const ingRows = (recipe.ingredients || []).map(ing => {
+  const ingRows = displayIngredients.map(ing => {
     const amountVal = ing.amount * coef;
     const amountStr = formatAmount(amountVal) + ' ' + escapeHtml(ing.unit);
     const isMarked = ingMarks && ingMarks.has(ing.name) ? ' marked' : '';
@@ -70,30 +92,44 @@ function renderRecipeCard(recipe, ingMarks, isFav, isCooked, isWant, savedPortio
     </li>`;
   }).join('');
 
-  const smallStepsHtml = (recipe.steps && recipe.steps.length) ? `
+  const smallStepsHtml = (displaySteps && displaySteps.length) ? `
     <div class="small-steps-container">
       <div class="small-steps-title">Приготовление:</div>
       <ol class="small-steps-list">
-        ${recipe.steps.map(s => `<li>${escapeHtml(s)}</li>`).join('')}
+        ${displaySteps.map(s => `<li>${escapeHtml(s)}</li>`).join('')}
       </ol>
     </div>
   ` : '';
 
-  const hasMoreThan3Ings = (recipe.ingredients || []).length > 3;
-  const hasSteps = recipe.steps && recipe.steps.length > 0;
+  const hasMoreThan3Ings = displayIngredients.length > 3;
+  const hasSteps = displaySteps.length > 0;
   const showToggleBtn = hasMoreThan3Ings || hasSteps;
   
   // Кнопка меняет текст в зависимости от состояния
   const toggleBtnHtml = showToggleBtn ? `<button class="ing-toggle" data-action="toggle-show-all">${isExpanded ? '▲ скрыть' : '▼ показать все'}</button>` : '';
 
-  const deviceHtml = recipe.device ? `
-    <div class="cook-unit">
-      <div class="unit-head">
-        <div class="unit-name">
-          <span>${escapeHtml(recipe.device)}</span>
-          <span class="chev">▼</span>
+  const deviceHtml = displayDeviceName ? `
+    <div class="cook-unit-wrap">
+      <div class="cook-unit" data-action="toggle-device-small" data-recipe-id="${escapeHtml(recipe.id)}">
+        <div class="unit-head">
+          <div class="unit-name">
+            <span>${escapeHtml(displayDeviceName)}</span>
+            ${devices.length > 1 ? '<span class="chev">▼</span>' : ''}
+          </div>
         </div>
       </div>
+      ${devices.length > 1 ? `
+        <div class="card-device-dropdown">
+          ${devices.map((d, i) => `
+            <div class="device-option ${i === devIdx ? 'active' : ''}" 
+                 data-action="select-device-small" 
+                 data-recipe-id="${escapeHtml(recipe.id)}" 
+                 data-idx="${i}">
+              ${escapeHtml(d.device || 'Без названия')}
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
     </div>
   ` : '';
 
@@ -198,6 +234,10 @@ async function renderAllRecipes() {
   const portionsByRecipe = {};
   portMarks.forEach(m => portionsByRecipe[m.recipeId] = m.extra);
 
+  const devMarks = await Storage.getMarks('device');
+  const deviceByRecipe = {};
+  devMarks.forEach(m => deviceByRecipe[m.recipeId] = parseInt(m.extra, 10) || 0);
+
   const favIds = new Set(favMarks.map(m => m.recipeId));
   const cookedIds = new Set(cookedMarks.map(m => m.recipeId));
   const wantIds = new Set(wantMarks.map(m => m.recipeId));
@@ -220,7 +260,8 @@ async function renderAllRecipes() {
         favIds.has(r.id), 
         cookedIds.has(r.id), 
         wantIds.has(r.id),
-        portionsByRecipe[r.id]
+        portionsByRecipe[r.id],
+        deviceByRecipe[r.id]
       );
     }).join('');
     if (counter) counter.textContent = list.length;

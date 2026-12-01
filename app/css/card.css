@@ -2893,3 +2893,101 @@ body[data-theme="dark"] .mt-row-content span {
   font-size: var(--ing-size);
   line-height: 1.4;
 }
+
+/* ═══ ВЫБОР УСТРОЙСТВА ═══ */
+
+.cook-unit-wrap, .b-device-selector {
+  position: relative;
+}
+
+/* Кликабельная плашка в маленькой карточке */
+.cook-unit {
+  cursor: pointer;
+  user-select: none;
+  transition: filter 0.15s;
+}
+.cook-unit:hover {
+  filter: brightness(1.05);
+}
+.cook-unit .unit-name {
+  justify-content: space-between; 
+  width: 100%;
+}
+.cook-unit .chev {
+  font-size: 12px;
+  opacity: 0.5;
+  transition: transform 0.2s;
+}
+
+/* Кликабельная плашка в большой карточке */
+.b-device {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+  transition: filter 0.15s;
+}
+.b-device:hover {
+  filter: brightness(1.05);
+}
+.b-device-chev {
+  font-size: 12px;
+  opacity: 0.5;
+  transition: transform 0.2s;
+}
+
+/* Выпадающий список (в стиле «В план») */
+.card-device-dropdown, .b-device-dropdown {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  width: 100%;
+  background: var(--c1);
+  border: 1px solid var(--c3);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.25);
+  padding: 6px;
+  z-index: 50;
+  display: none;
+  flex-direction: column;
+}
+.card-device-dropdown.open, .b-device-dropdown.open {
+  display: flex;
+}
+
+/* Пункты списка */
+.device-option, .b-device-option {
+  padding: 10px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--c4);
+  transition: background 0.15s;
+}
+.device-option:hover, .b-device-option:hover {
+  background: rgba(0,0,0,.05);
+}
+.device-option.active, .b-device-option.active {
+  background: color-mix(in srgb, var(--c3) 15%, transparent);
+  font-weight: 800;
+}
+
+/* Тёмная тема для списков */
+body[data-theme="dark"] .card-device-dropdown,
+body[data-theme="dark"] .b-device-dropdown {
+  background: var(--c4);
+  border-color: var(--c2);
+}
+body[data-theme="dark"] .device-option,
+body[data-theme="dark"] .b-device-option {
+  color: #fff;
+}
+body[data-theme="dark"] .device-option:hover,
+body[data-theme="dark"] .b-device-option:hover {
+  background: rgba(255,255,255,.06);
+}
+body[data-theme="dark"] .device-option.active,
+body[data-theme="dark"] .b-device-option.active {
+  background: rgba(255,255,255,.12);
+}
