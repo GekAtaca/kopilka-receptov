@@ -11,6 +11,7 @@ let currentRecipeId   = null;
 let currentPortions   = 2;
 let basePortions      = 2;
 let currentRecipeObj  = null;
+let activeDeviceIndex = 0;
 
 function openSoon(title, text){
   modalSoonTitle.textContent = title;
@@ -247,14 +248,44 @@ function buildRecipeCard(recipe, marks, ingMarks, activeDeviceIndex){
   `;
 }
 
-async function openRecipeCard(id){
+async function openRecipeCard(id, forceDeviceIndex, forceVersionNum){
   if (!id) return;
-  const recipe = await Storage.getRecipe(id);
+  let recipe = await Storage.getRecipe(id);
   if (!recipe){
     console.warn('[card-big] рецепт не найден:', id);
     return;
   }
   
+  // Если передана принудительная версия — переключаем на неё
+  let needSave = false;
+  if (forceVersionNum && recipe.currentVersion !== forceVersionNum) {
+    const versions = recipe.versions || [];
+    const targetIdx = versions.findIndex(v => v.currentVersion === forceVersionNum);
+    if (targetIdx !== -1) {
+      const selectedVersion = versions[targetIdx];
+      const currentSnapshot = { ...recipe };
+      delete currentSnapshot.versions;
+      versions[targetIdx] = currentSnapshot;
+      
+      recipe.name = selectedVersion.name;
+      recipe.meal = selectedVersion.meal;
+      recipe.source = selectedVersion.source;
+      recipe.complexity = selectedVersion.complexity;
+      recipe.device = selectedVersion.device;
+      recipe.versionName = selectedVersion.versionName;
+      recipe.currentVersion = selectedVersion.currentVersion;
+      recipe.ingredients = selectedVersion.ingredients;
+      recipe.steps = selectedVersion.steps;
+      recipe.time = selectedVersion.time;
+      recipe.timeSplit = selectedVersion.timeSplit;
+      recipe.timeStages = selectedVersion.timeStages;
+      recipe.tags = selectedVersion.tags;
+      recipe.kbzhuSnapshot = selectedVersion.kbzhuSnapshot;
+      recipe.devicesData = selectedVersion.devicesData;
+      needSave = true;
+    }
+  }
+
   currentRecipeId = id;
   currentRecipeObj = recipe;
   basePortions    = recipe.portions || 2;
@@ -270,9 +301,20 @@ async function openRecipeCard(id){
     Storage.getMarks('device')
   ]);
 
-  let activeDeviceIndex = 0;
-  const devMark = deviceMarks.find(m => m.recipeId === id);
-  if (devMark) activeDeviceIndex = parseInt(devMark.extra, 10) || 0;
+  // Если передано принудительное устройство — сохраняем его
+  if (forceDeviceIndex !== undefined && forceDeviceIndex !== null) {
+    await Storage.removeMark('device', id);
+    await Storage.addMark('device', id, forceDeviceIndex);
+    activeDeviceIndex = forceDeviceIndex;
+  } else {
+    const devMark = deviceMarks.find(m => m.recipeId === id);
+    if (devMark) activeDeviceIndex = parseInt(devMark.extra, 10) || 0;
+  }
+
+  if (needSave) {
+    await Storage.saveRecipe(currentRecipeObj);
+    if (typeof renderAllRecipes === 'function') renderAllRecipes();
+  }
 
   // Принудительно ставим класс dm-scope и копируем текущий стиль с body
   modalRecipeBox.className = 'modal-recipe-box dm-scope';
@@ -447,6 +489,7 @@ modalRecipeBox.addEventListener('click', async (e) => {
       onConfirm: async () => {
         // Если 10 секунд прошло — удаляем из базы и чистим отметки
         await Storage.deleteRecipe(idToDelete);
+        await Storage.clearTimersForRecipe(idToDelete); // Чистим таймеры
         await Storage.removeMark('favorite', idToDelete);
         await Storage.removeMark('cooked', idToDelete);
         await Storage.removeMark('want', idToDelete);
@@ -769,32 +812,40 @@ async function deleteVersion(idx) {
 async function doDeleteVersion(idx) {
   if (!currentRecipeObj) return;
 
+  let deletedVersionNum = 0;
+
   if (idx === -1) {
     // Удаление ТЕКУЩЕЙ версии
     if (!currentRecipeObj.versions || currentRecipeObj.versions.length === 0) {
       if (typeof showToastMsg === 'function') showToastMsg('Нельзя удалить единственную версию');
       return;
     }
-    
-    // Находим предыдущую (или последнюю из архива), чтобы сделать её текущей
+    deletedVersionNum = currentRecipeObj.currentVersion;
     const nextVersion = currentRecipeObj.versions.pop(); 
-    
-    // Перезаписываем текущие данные найденной версией
     Object.assign(currentRecipeObj, nextVersion);
     renumberVersions(currentRecipeObj);
 
   } else {
     // Удаление версии из архива
     if (!currentRecipeObj.versions) currentRecipeObj.versions = [];
+    deletedVersionNum = currentRecipeObj.versions[idx].currentVersion || (idx + 1);
     currentRecipeObj.versions.splice(idx, 1);
     renumberVersions(currentRecipeObj);
   }
   
+  // Удаляем таймеры, привязанные к удаленной версии
+  const allTimers = await Storage.getTimersForRecipe(currentRecipeObj.id);
+  for (const t of allTimers) {
+    if (t.versionNum === deletedVersionNum) {
+      await Storage.deleteTimer(t.id);
+    }
+  }
+
   await Storage.saveRecipe(currentRecipeObj);
-  
   openRecipeCard(currentRecipeId);
   openVersionsModal(); 
   if (typeof renderAllRecipes === 'function') renderAllRecipes();
+  if (typeof updateTimerButtons === 'function') updateTimerButtons();
 }
 
 function renumberVersions(recipe) {
@@ -840,6 +891,7 @@ async function switchVersion(idx) {
   currentRecipeObj.timeStages = selectedVersion.timeStages;
   currentRecipeObj.tags = selectedVersion.tags;
   currentRecipeObj.kbzhuSnapshot = selectedVersion.kbzhuSnapshot;
+  currentRecipeObj.devicesData = selectedVersion.devicesData;
 
   await Storage.saveRecipe(currentRecipeObj);
   

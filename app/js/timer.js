@@ -9,6 +9,8 @@ const timerAlert     = document.getElementById('timerAlert');
 
 let tnCurrentRecipeId = null;
 let tnWheelValues = { hours: 0, mins: 5, secs: 0 };
+let timerAddMode = false;
+let timerAddingToId = null;
 
 // ─── 1. Копирование темы для модалок ───
 function applyThemeToModals() {
@@ -115,8 +117,19 @@ async function openTimerList(recipeId) {
   modalTimerList.style.display = 'flex';
 }
 
+// Функция для плавающей кнопки (открывает общий список)
+async function openGlobalTimerList() {
+  openTimerList(null);
+}
+
 async function renderTimerList() {
-  const timers = await Storage.getTimersForRecipe(tnCurrentRecipeId);
+  let timers = [];
+  if (tnCurrentRecipeId) {
+    timers = await Storage.getTimersForRecipe(tnCurrentRecipeId);
+  } else {
+    timers = await Storage.getTimers(); // Все таймеры
+  }
+  
   const now = Date.now();
   
   if (timers.length === 0) {
@@ -124,7 +137,14 @@ async function renderTimerList() {
     return;
   }
 
-  timerListEl.innerHTML = timers.map(t => {
+  // Если это общий список, подтягиваем названия рецептов
+  let recipesMap = {};
+  if (!tnCurrentRecipeId) {
+    const allRecipes = await Storage.getAllRecipes();
+    allRecipes.forEach(r => recipesMap[r.id] = r);
+  }
+
+    timerListEl.innerHTML = timers.map(t => {
     const left = Math.max(0, t.endsAt - now);
     const h = Math.floor(left / 3600000);
     const m = Math.floor((left % 3600000) / 60000);
@@ -135,16 +155,60 @@ async function renderTimerList() {
     
     const stepStr = t.step ? `Шаг ${t.step}` : 'Без привязки';
     
+    let recipeTitle = '';
+    if (!tnCurrentRecipeId) {
+      const r = recipesMap[t.recipeId];
+      recipeTitle = r ? r.name : 'Рецепт';
+    }
+
+    const devName = t.deviceName ? escapeHtml(t.deviceName) : 'Без устройства';
+    const metaStr = `${devName} · ${stepStr}`;
+
     return `
-      <div class="timer-item">
+      <div class="timer-item" data-recipe-id="${t.recipeId}" data-device-idx="${t.deviceIndex || 0}" data-version="${t.versionNum || 1}">
         <div class="timer-item-info">
-          <div class="timer-item-step">${stepStr}</div>
+          ${recipeTitle ? `<div class="timer-item-recipe" style="font-weight:800; font-size:15px; margin-bottom:2px;">${recipeTitle}</div>` : ''}
+          <div class="timer-item-step">${metaStr}</div>
           <div class="timer-item-time">${timeStr} осталось</div>
         </div>
-        <button type="button" class="timer-item-del" data-id="${t.id}">✕</button>
+        <div class="timer-item-actions">
+          <button type="button" class="timer-item-add-btn" data-id="${t.id}" title="Добавить время">+</button>
+          <button type="button" class="timer-item-del" data-id="${t.id}" title="Удалить">✕</button>
+        </div>
       </div>
     `;
   }).join('');
+}
+
+// Функция для обновления цифр на кнопках в карточках
+async function updateTimerButtons() {
+  const timers = await Storage.getTimers();
+  const now = Date.now();
+  const activeTimers = timers.filter(t => t.endsAt > now);
+  
+  const countByRecipe = {};
+  activeTimers.forEach(t => {
+    countByRecipe[t.recipeId] = (countByRecipe[t.recipeId] || 0) + 1;
+  });
+
+  // Обновляем маленькие карточки
+  document.querySelectorAll('.card').forEach(card => {
+    const id = card.dataset.recipeId;
+    const btn = card.querySelector('[data-action="open-timer"]');
+    if (btn) {
+      const count = countByRecipe[id] || 0;
+      btn.innerHTML = count > 0 ? `⏱ ${count}` : `⏱`;
+    }
+  });
+
+  // Обновляем большую карточку (если открыта)
+  if (typeof currentRecipeId !== 'undefined' && currentRecipeId) {
+    const bigBtn = document.querySelector('[data-action="timer"]');
+    if (bigBtn) {
+      const count = countByRecipe[currentRecipeId] || 0;
+      bigBtn.innerHTML = count > 0 ? `⏱ ${count}` : `⏱`;
+    }
+  }
 }
 
 // ─── 4. Логика запуска нового таймера ───
@@ -156,22 +220,54 @@ async function startNewTimer() {
     return;
   }
 
+  if (timerAddMode && timerAddingToId) {
+    // РЕЖИМ ДОБАВЛЕНИЯ ВРЕМЕНИ
+    const timer = await Storage.getTimer(timerAddingToId);
+    if (timer) {
+      timer.endsAt += totalSecs * 1000;
+      await Storage.saveTimer(timer);
+    }
+    timerAddMode = false;
+    timerAddingToId = null;
+    modalTimerNew.style.display = 'none';
+    await renderTimerList();
+    updateTimerButtons();
+    return;
+  }
+
+  // РЕЖИМ СОЗДАНИЯ НОВОГО ТАЙМЕРА
   const stepDropdown = document.querySelector('[data-field="timer-step"]');
   const selectedStep = stepDropdown ? stepDropdown.dataset.val : '';
   const soundEnabled = document.getElementById('timerSoundToggle').checked;
+
+  const versionNum = (typeof currentRecipeObj !== 'undefined' && currentRecipeObj) ? (currentRecipeObj.currentVersion || 1) : 1;
+  let deviceIdx = (typeof activeDeviceIndex !== 'undefined') ? activeDeviceIndex : 0;
+  let deviceName = '';
+  let versionName = '';
+  
+  if (typeof currentRecipeObj !== 'undefined' && currentRecipeObj) {
+    if (currentRecipeObj.devicesData && currentRecipeObj.devicesData[deviceIdx]) {
+      deviceName = currentRecipeObj.devicesData[deviceIdx].device || '';
+    } else if (currentRecipeObj.device) {
+      deviceName = currentRecipeObj.device;
+    }
+    versionName = currentRecipeObj.name;
+  }
 
   const timer = {
     recipeId: tnCurrentRecipeId,
     step: selectedStep || null,
     endsAt: Date.now() + totalSecs * 1000,
-    sound: soundEnabled
+    sound: soundEnabled,
+    versionNum: versionNum,
+    deviceIndex: deviceIdx,
+    deviceName: deviceName
   };
 
   await Storage.saveTimer(timer);
-  
-  // Закрываем модалку нового таймера, возвращаемся к списку
   modalTimerNew.style.display = 'none';
   await renderTimerList();
+  updateTimerButtons();
 }
 
 // ─── 5. Звук (Web Audio API) ───
@@ -227,24 +323,48 @@ let activeAlertTimer = null;
 
 function showTimerAlert(timer) {
   activeAlertTimer = timer;
-  const recipeName = currentRecipeObj && currentRecipeObj.id === timer.recipeId 
-    ? currentRecipeObj.name 
-    : 'Рецепт'; // Если карточка закрыта, имя не знаем, но можно потом подтянуть
+  
+  // Собираем красивое название
+  let titleStr = `В рецепте «${timer.recipeName || 'Рецепт'}»`;
+  if (timer.versionNum > 1) titleStr += ` (Версия ${timer.versionNum})`;
+  if (timer.deviceName) titleStr += ` [${timer.deviceName}]`;
   
   const stepStr = timer.step ? `к шагу ${timer.step}` : 'без привязки к шагу';
+  
   document.getElementById('timerAlertTitle').textContent = '⏱ Таймер сработал';
-  document.getElementById('timerAlertText').textContent = `В рецепте «${recipeName}» ${stepStr} закончился таймер.`;
+  document.getElementById('timerAlertText').textContent = `${titleStr} ${stepStr} закончился таймер.`;
   
   timerAlert.style.display = 'flex';
   applyThemeToModals();
   
-  // Копируем стили на уведомление
   ['style','palette','theme'].forEach(key => {
     const attr = 'data-' + key;
     const val = document.body.getAttribute(attr);
     if (val) timerAlert.setAttribute(attr, val);
     else timerAlert.removeAttribute(attr);
   });
+
+  // Добавляем кнопку +1 мин, если её нет
+  const actionsWrap = document.querySelector('.timer-alert-actions');
+  if (actionsWrap) {
+    let addBtn = actionsWrap.querySelector('.timer-alert-add');
+    if (!addBtn) {
+      addBtn = document.createElement('button');
+      addBtn.className = 'timer-alert-add';
+      addBtn.textContent = '+ Время';
+      addBtn.style.marginRight = '8px';
+      addBtn.onclick = () => {
+        stopAlarmSound();
+        timerAlert.style.display = 'none';
+        timerAddMode = true;
+        timerAddingToId = timer.id;
+        document.getElementById('timerNewClose').previousElementSibling.textContent = '⏱ Добавить время';
+        document.getElementById('timerStartBtn').textContent = 'Добавить';
+        document.getElementById('timerAddBtn').click();
+      };
+      actionsWrap.insertBefore(addBtn, actionsWrap.firstChild);
+    }
+  }
 
   if (timer.sound) startAlarmSound();
 }
@@ -255,6 +375,9 @@ setInterval(async () => {
   if (modalTimerList.style.display === 'flex') {
     await renderTimerList();
   }
+  
+  // 1.2. Обновляем цифры на кнопках в карточках
+  await updateTimerButtons();
 
   // 2. Проверяем, не истекли ли таймеры
   const expired = await Storage.getExpiredTimers();
@@ -272,8 +395,38 @@ setInterval(async () => {
 }, 1000);
 
 // ─── 8. Обработчики событий интерфейса ───
-document.getElementById('timerAddBtn').addEventListener('click', () => {
+document.getElementById('timerAddBtn').addEventListener('click', async () => {
+  // Если это не режим добавления, значит мы создаем новый — сбрасываем заголовки
+  if (!timerAddMode) {
+    document.getElementById('timerNewClose').previousElementSibling.textContent = '⏱ Новый таймер';
+    document.getElementById('timerStartBtn').textContent = 'Запустить';
+  }
+  
   modalTimerNew.style.display = 'flex';
+
+  // Загружаем актуальные данные рецепта из базы, чтобы взять правильные шаги
+  if (tnCurrentRecipeId) {
+    const freshRecipe = await Storage.getRecipe(tnCurrentRecipeId);
+    if (freshRecipe) {
+      const devMarks = await Storage.getMarks('device');
+      const devMark = devMarks.find(m => m.recipeId === tnCurrentRecipeId);
+      const activeDevIdx = devMark ? parseInt(devMark.extra, 10) : 0;
+      
+      const stepMenu = document.getElementById('timerStepMenu');
+      stepMenu.innerHTML = `<div class="me-dropdown-item active" data-val="">Без привязки</div>`;
+      
+      let activeSteps = [];
+      if (freshRecipe.devicesData && freshRecipe.devicesData[activeDevIdx]) {
+        activeSteps = freshRecipe.devicesData[activeDevIdx].steps || [];
+      } else if (freshRecipe.steps) {
+        activeSteps = freshRecipe.steps;
+      }
+
+      activeSteps.forEach((s, i) => {
+        stepMenu.innerHTML += `<div class="me-dropdown-item" data-val="${i+1}">Шаг ${i+1}</div>`;
+      });
+    }
+  }
   
   // Сброс колесиков (центр средней секции, без анимации)
   const hEl = document.getElementById('tnHours');
@@ -310,32 +463,74 @@ document.getElementById('timerAddBtn').addEventListener('click', () => {
     dd.querySelectorAll('.me-dropdown-item').forEach(item => item.classList.remove('active'));
     dd.querySelector('.me-dropdown-item[data-val=""]').classList.add('active');
   }
-  
-  // Заполняем шаги рецепта
-  const stepMenu = document.getElementById('timerStepMenu');
-  stepMenu.innerHTML = `<div class="me-dropdown-item active" data-val="">Без привязки</div>`;
-  if (currentRecipeObj && currentRecipeObj.steps) {
-    currentRecipeObj.steps.forEach((s, i) => {
-      stepMenu.innerHTML += `<div class="me-dropdown-item" data-val="${i+1}">Шаг ${i+1}</div>`;
-    });
-  }
+
 });
 
 // Закрытие модалок
 document.getElementById('timerListClose').addEventListener('click', () => modalTimerList.style.display = 'none');
 document.getElementById('timerNewClose').addEventListener('click', () => modalTimerNew.style.display = 'none');
 
-// Удаление таймера из списка
+// Клик по таймеру (открытие рецепта) или удаление
 timerListEl.addEventListener('click', async (e) => {
+  // Кнопка "Добавить время" (+)
+  if (e.target.closest('.timer-item-add-btn')) {
+    const id = e.target.closest('.timer-item-add-btn').dataset.id;
+    const timer = await Storage.getTimer(id);
+    if (!timer) return;
+    
+    timerAddMode = true;
+    timerAddingToId = id;
+    
+    // Настраиваем модалку под добавление
+    document.getElementById('timerNewClose').previousElementSibling.textContent = '⏱ Добавить время';
+    document.getElementById('timerStartBtn').textContent = 'Добавить';
+    
+    // Открываем модалку (логика сброса колесиков уже есть в обработчике кнопки +)
+    document.getElementById('timerAddBtn').click();
+    return;
+  }
+
+  // Кнопка удаления (✕)
   if (e.target.classList.contains('timer-item-del')) {
     const id = e.target.dataset.id;
     await Storage.deleteTimer(id);
     await renderTimerList();
+    updateTimerButtons();
+    return;
+  }
+  
+  // Клик по самому таймеру (открытие рецепта)
+  const item = e.target.closest('.timer-item');
+  if (item && !e.target.closest('.timer-item-actions')) {
+    const recipeId = item.dataset.recipeId;
+    const deviceIdx = parseInt(item.dataset.deviceIdx, 10);
+    const version = parseInt(item.dataset.version, 10);
+    
+    modalTimerList.style.display = 'none';
+    if (recipeId && typeof openRecipeCard === 'function') {
+      openRecipeCard(recipeId, deviceIdx, version);
+    }
   }
 });
 
 // Кнопка Запустить
 document.getElementById('timerStartBtn').addEventListener('click', startNewTimer);
+// Открытие/закрытие дропдауна в модалке таймера
+modalTimerNew.addEventListener('click', (e) => {
+  const btn = e.target.closest('.me-dropdown-btn');
+  if (btn) {
+    e.stopPropagation();
+    const dd = btn.closest('.me-dropdown');
+    const isOpen = dd.classList.contains('open');
+    modalTimerNew.querySelectorAll('.me-dropdown').forEach(d => d.classList.remove('open'));
+    if (!isOpen) dd.classList.add('open');
+  }
+});
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('#modalTimerNew .me-dropdown')) {
+    modalTimerNew.querySelectorAll('.me-dropdown').forEach(d => d.classList.remove('open'));
+  }
+});
 
 // Дропдаун шагов
 document.getElementById('timerStepMenu').addEventListener('click', (e) => {
@@ -371,7 +566,9 @@ document.getElementById('timerAlertBody').addEventListener('click', () => {
     document.getElementById('timerAlertStop').style.display = '';
     
     if (typeof closeRecipeCard === 'function') closeRecipeCard();
-    if (typeof openRecipeCard === 'function') openRecipeCard(activeAlertTimer.recipeId);
+    if (typeof openRecipeCard === 'function') {
+      openRecipeCard(activeAlertTimer.recipeId, activeAlertTimer.deviceIndex, activeAlertTimer.versionNum);
+    }
     
     activeAlertTimer = null;
   }

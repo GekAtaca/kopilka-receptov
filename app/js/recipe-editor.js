@@ -480,24 +480,45 @@ meBody.addEventListener('click', async (e) => {
       e.stopPropagation();
       if (meDraft.devicesData.length <= 1) return;
       const idx = parseInt(delBtn.dataset.idx, 10);
-      if (typeof showCustomConfirm === 'function') {
-        showCustomConfirm('Удалить вкладку?', 'Все ингредиенты и шаги внутри неё удалятся.', () => {
-          meDraft.devicesData.splice(idx, 1);
-          if (meActiveDeviceIndex >= meDraft.devicesData.length) {
-            meActiveDeviceIndex = meDraft.devicesData.length - 1;
-          }
-          meRenderBody();
-        });
-      } else {
-        if (confirm('Удалить эту вкладку устройства? Все ингредиенты и шаги внутри неё удалятся.')) {
-          meDraft.devicesData.splice(idx, 1);
-          if (meActiveDeviceIndex >= meDraft.devicesData.length) {
-            meActiveDeviceIndex = meDraft.devicesData.length - 1;
-          }
-          meRenderBody();
-        }
-      }
-      return;
+                  if (typeof showCustomConfirm === 'function') {
+              showCustomConfirm('Удалить вкладку?', 'Все ингредиенты и шаги внутри неё удалятся.', async () => {
+                const deletedDevice = meDraft.devicesData[idx].device;
+                meDraft.devicesData.splice(idx, 1);
+                if (meActiveDeviceIndex >= meDraft.devicesData.length) {
+                  meActiveDeviceIndex = meDraft.devicesData.length - 1;
+                }
+                meRenderBody();
+                
+                // Очистка таймеров удаленной вкладки
+                if (deletedDevice && meEditId) {
+                  const timers = await Storage.getTimersForRecipe(meEditId);
+                  for (const t of timers) {
+                    if (t.deviceName === deletedDevice) await Storage.deleteTimer(t.id);
+                  }
+                  if (typeof updateTimerButtons === 'function') updateTimerButtons();
+                }
+              });
+            } else {
+              if (confirm('Удалить эту вкладку устройства? Все ингредиенты и шаги внутри неё удалятся.')) {
+                const deletedDevice = meDraft.devicesData[idx].device;
+                meDraft.devicesData.splice(idx, 1);
+                if (meActiveDeviceIndex >= meDraft.devicesData.length) {
+                  meActiveDeviceIndex = meDraft.devicesData.length - 1;
+                }
+                meRenderBody();
+
+                // Очистка таймеров (для запасного варианта без кастомного окна)
+                if (deletedDevice && meEditId) {
+                  Storage.getTimersForRecipe(meEditId).then(timers => {
+                    timers.forEach(t => {
+                      if (t.deviceName === deletedDevice) Storage.deleteTimer(t.id);
+                    });
+                    if (typeof updateTimerButtons === 'function') updateTimerButtons();
+                  });
+                }
+              }
+            }
+            return;
     }
     const idx = parseInt(tabBtn.dataset.idx, 10);
     if (idx !== meActiveDeviceIndex) {
@@ -1167,6 +1188,12 @@ function openDeviceManager(onSave) {
           });
         }
         if (changed) await Storage.saveRecipe(r);
+
+        // Чистим таймеры, привязанные к этому устройству
+        const timers = await Storage.getTimersForRecipe(r.id);
+        for (const t of timers) {
+          if (t.deviceName === deletedDev) await Storage.deleteTimer(t.id);
+        }
       }
       
       // 2. Если это устройство сейчас выбрано в открытом редакторе — сбрасываем его
@@ -1178,6 +1205,7 @@ function openDeviceManager(onSave) {
 
       // 3. Обновляем карточки на фоне и в открытом редакторе
       if (typeof renderAllRecipes === 'function') renderAllRecipes();
+      if (typeof updateTimerButtons === 'function') updateTimerButtons();
       meRenderBody(); 
     }
   };

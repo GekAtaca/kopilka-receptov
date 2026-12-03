@@ -23,7 +23,16 @@ document.addEventListener('DOMContentLoaded', function(){
   // ─── Клик по плавающей кнопке — открыть модалку ───
   document.querySelectorAll('.fab-btn[data-modal]').forEach(btn => {
     btn.addEventListener('click', () => {
-      openModal(btn.dataset.modal);
+      if (btn.dataset.modal === 'timer') {
+        // Для таймера вызываем специальную функцию общего списка
+        if (typeof openGlobalTimerList === 'function') {
+          openGlobalTimerList();
+        } else {
+          openModal('timer');
+        }
+      } else {
+        openModal(btn.dataset.modal);
+      }
     });
   });
 
